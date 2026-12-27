@@ -113,7 +113,9 @@ def _pool_global_kernel(
             acc += tl.where(
                 idx < rem, tle.dsa.to_tensor(buf, writable=False).to(tl.float32), 0.0
             )
-        res = tl.sum(acc, axis=0) / SPAN.to(tl.float32)
+        # SPAN is specialized to a plain Python int when it equals 1, so it has
+        # no ``.to`` method; dividing by it promotes the fp32 accumulator.
+        res = tl.sum(acc, axis=0) / SPAN
         tl.store(out_ptr + n * son + c * soc, res.to(out_ptr.dtype.element_ty))
 
 

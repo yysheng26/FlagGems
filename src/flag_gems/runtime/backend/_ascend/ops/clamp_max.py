@@ -17,6 +17,7 @@ import torch
 import triton
 import triton.language as tl
 
+from flag_gems.ops.clamp_max import _convert_scalar
 from flag_gems.runtime import torch_device_fn
 
 MAX_GRID = 65535
@@ -64,6 +65,7 @@ def _clamp_max_tensor_kernel(A_ptr, M_ptr, out_ptr, numel, BLOCK: tl.constexpr):
 
 
 def clamp_max(A, max_value):
+    max_value = _convert_scalar(max_value, A.dtype)
     A_c = A.contiguous()
     out = torch.empty_like(A_c)
     numel = A_c.numel()

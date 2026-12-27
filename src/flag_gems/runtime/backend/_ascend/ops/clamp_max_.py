@@ -17,6 +17,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flag_gems.ops.clamp_max import _convert_scalar
+
 _MAX_GRID_LARGE = 65535
 _MAX_GRID_SMALL = 192
 
@@ -56,6 +58,7 @@ def clamp_max_bp(in_ptr, N, max_value, BLOCK: tl.constexpr):
 
 
 def clamp_max_(A, max_value):
+    max_value = _convert_scalar(max_value, A.dtype)
     N = A.numel()
     if N == 0:
         return A
