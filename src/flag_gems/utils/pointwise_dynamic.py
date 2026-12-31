@@ -113,6 +113,17 @@ def _effective_prefer_1d_tile(config: CodeGenConfig, ndim: int) -> bool:
     return runtime_device.vendor_name != "ascend"
 
 
+# On Ascend, a pointwise kernel whose innermost input stride is not 1
+# (broadcast stride 0, transposed or step view) cannot be vectorised by
+# BiShengIR; the non-contiguous loads double the UB footprint, so the wide
+# tile used for light ops (4096) overflows the 192 KiB UB at compile time
+# ("ub overflow, requires 3145728 bits while 1572864 bits available").
+# Contiguous inputs keep the full wide tile; strided ones fall back to the
+# shared 512-element default, which fits even the heaviest ops (minimum,
+# logaddexp, heaviside need 512: at 1024 they exceed UB by 256 bits).
+_ASCEND_STRIDED_TILE_LIMIT = 512
+
+
 def _tensor_inputs_all_complex(schema: "FunctionSchema") -> bool:
     saw_typed_tensor = False
     for i in range(schema.num_inputs()):
@@ -937,8 +948,33 @@ class WrapperGenerator:
                 # One tile entry per dim: a 64-wide innermost tile, 1 elsewhere.
                 code.writeline(f"tile_sizes = tuple([1] * {ndim - 1} + [64])")
             else:
+                tile_limit = max_tile_size
+                if (
+                    runtime_device.vendor_name == "ascend"
+                    and ndim > 1
+                    and max_tile_size > _ASCEND_STRIDED_TILE_LIMIT
+                ):
+                    # Strided innermost inputs (broadcast/transposed/step views)
+                    # overflow the UB at the wide tile; fall back to a safe tile
+                    # when any operand's innermost stride is not 1.
+                    tensors = [
+                        f"in{i}"
+                        for i in range(self.fx.num_input_tensors())
+                    ] + [
+                        f"out{i}" for i in range(self.fx.num_output_tensors())
+                    ]
+                    cond = " and ".join(
+                        f"({t}.stride()[{ndim - 1}] == 1 or {t}.shape[{ndim - 1}] == 1)"
+                        for t in tensors
+                    )
+                    code.writeline(f"_contig_inner = {cond}")
+                    code.writeline(
+                        f"_tile_limit = {max_tile_size} if _contig_inner "
+                        f"else min({max_tile_size}, {_ASCEND_STRIDED_TILE_LIMIT})"
+                    )
+                    tile_limit = "_tile_limit"
                 code.writeline(
-                    f"tile_sizes = heuristics_for_tile_size({max_tile_size}, *shape)"
+                    f"tile_sizes = heuristics_for_tile_size({tile_limit}, *shape)"
                 )
             code.writeline("tile_size = math.prod(tile_sizes)")
             code.writeline(
